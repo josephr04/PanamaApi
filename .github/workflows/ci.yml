@@ -50,7 +50,11 @@ jobs:
           dotnet test PanamaApi.Tests/PanamaApi.Tests.csproj \
             --configuration Release --no-build \
             --logger "console;verbosity=normal" \
-            -- RunConfiguration.TreatNoTestsAsError=true
+            --collect:"XPlat Code Coverage" --results-directory "$RUNNER_TEMP/coverage" \
+            -- RunConfiguration.TreatNoTestsAsError=true \
+            DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
+          cp "$RUNNER_TEMP"/coverage/*/coverage.opencover.xml "$RUNNER_TEMP/coverage.opencover.xml"
+          test -s "$RUNNER_TEMP/coverage.opencover.xml"
 
       # Se ejecuta después de las pruebas y solo en pushes a master.
       # Si se configura el token, los errores del análisis también detienen el flujo.
@@ -68,6 +72,7 @@ jobs:
           dotnet tool install dotnet-sonarscanner --version 12.2.0 --tool-path "$RUNNER_TEMP/sonar"
           scanner="$RUNNER_TEMP/sonar/dotnet-sonarscanner"
           "$scanner" begin /k:"josephr04_PanamaApi" /o:"josephr04" \
+            /d:sonar.cs.opencover.reportsPaths="$RUNNER_TEMP/coverage.opencover.xml" \
             /d:sonar.host.url="https://sonarcloud.io" /d:sonar.token="$SONAR_TOKEN"
           dotnet build PanamaApi.slnx --configuration Release --no-restore --no-incremental
           "$scanner" end /d:sonar.token="$SONAR_TOKEN"
