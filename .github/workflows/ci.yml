@@ -1,76 +1,73 @@
 name: CI
 
+# Railway debe esperar a este push de master mediante "Wait for CI".
 on:
   push:
-    branches: [ '**' ]
+    branches: [master]
   pull_request:
-    types: [opened, synchronize, reopened]
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:
     name: Build, Test and Analyze
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: 17
-          distribution: 'zulu'
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
 
-      - name: Cache SonarCloud packages
-        uses: actions/cache@v4
-        with:
-          path: ~\sonar\cache
-          key: ${{ runner.os }}-sonar
-          restore-keys: ${{ runner.os }}-sonar
-
-      - name: Cache SonarCloud scanner
-        id: cache-sonar-scanner
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}\scanner
-          key: ${{ runner.os }}-sonar-scanner
-          restore-keys: ${{ runner.os }}-sonar-scanner
-
-      - name: Install SonarCloud scanner
-        if: steps.cache-sonar-scanner.outputs.cache-hit != 'true'
-        shell: powershell
-        run: |
-          New-Item -Path ${{ runner.temp }}\scanner -ItemType Directory
-          dotnet tool update dotnet-sonarscanner --tool-path ${{ runner.temp }}\scanner
-
       - name: Restore dependencies
-        run: dotnet restore
-
-      - name: Begin SonarCloud analysis
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        shell: powershell
-        run: |
-          ${{ runner.temp }}\scanner\dotnet-sonarscanner begin /k:"josephr04_PanamaApi" /o:"josephr04" /d:sonar.token="$env:SONAR_TOKEN"
+        run: dotnet restore PanamaApi.slnx
 
       - name: Build
-        shell: powershell
-        run: dotnet build --no-restore
+        run: dotnet build PanamaApi.slnx --configuration Release --no-restore
 
-      - name: Run tests
-        shell: powershell
-        run: dotnet test --no-build --verbosity normal
+      # Usa una conexión de solo lectura a una base de pruebas con datos.
+      # GitHub no entrega este secreto a los pull requests de forks.
+      - name: Run integration tests
+        shell: bash
         env:
           DB_CONNECTION: ${{ secrets.DB_CONNECTION }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DB_CONNECTION//[[:space:]]/}" ]]; then
+            echo "::error::DB_CONNECTION no está disponible. Revisa el secreto de Actions y el origen de la rama."
+            exit 1
+          fi
+          dotnet test PanamaApi.Tests/PanamaApi.Tests.csproj \
+            --configuration Release --no-build \
+            --logger "console;verbosity=normal" \
+            -- RunConfiguration.TreatNoTestsAsError=true
 
-      - name: End SonarCloud analysis
+      # Se ejecuta después de las pruebas y solo en pushes a master.
+      # Si se configura el token, los errores del análisis también detienen el flujo.
+      - name: SonarCloud (optional)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        shell: bash
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        shell: powershell
         run: |
-          ${{ runner.temp }}\scanner\dotnet-sonarscanner end /d:sonar.token="$env:SONAR_TOKEN"
+          set -euo pipefail
+          if [[ -z "${SONAR_TOKEN:-}" ]]; then
+            echo "::notice::Sin SONAR_TOKEN. Se omite únicamente el análisis de SonarCloud."
+            exit 0
+          fi
+          dotnet tool install dotnet-sonarscanner --version 12.2.0 --tool-path "$RUNNER_TEMP/sonar"
+          scanner="$RUNNER_TEMP/sonar/dotnet-sonarscanner"
+          "$scanner" begin /k:"josephr04_PanamaApi" /o:"josephr04" \
+            /d:sonar.host.url="https://sonarcloud.io" /d:sonar.token="$SONAR_TOKEN"
+          dotnet build PanamaApi.slnx --configuration Release --no-restore --no-incremental
+          "$scanner" end /d:sonar.token="$SONAR_TOKEN"
